@@ -13,6 +13,6 @@ pub struct TerminalSessionHandles {
 
 impl TerminalSessionHandles {
     pub fn teardown(self) {
-        crate::session::local::teardown_pty(Some(self.killer), Some(self.master));
+        crate::session::local::teardown_pty(Some(self.killer), Some(self.master), None);
     }
 }

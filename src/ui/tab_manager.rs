@@ -50,6 +50,8 @@ pub struct PaneSession {
     pub terminal: Option<Entity<TerminalView>>,
     pub pty_master: Option<Arc<parking_lot::Mutex<Box<dyn portable_pty::MasterPty + Send>>>>,
     pub pty_killer: Option<Box<dyn ChildKiller + Send + Sync>>,
+    /// Shared with `TerminalView` so teardown can drop the write end off the UI thread.
+    pub pty_writer: Option<Arc<parking_lot::Mutex<Box<dyn std::io::Write + Send>>>>,
     pub ssh_shutdown: Option<flume::Sender<()>>,
     /// Same-session SFTP handle (SSH panes only).
     pub ssh_sftp: Option<crate::session::sftp::SftpHandle>,
@@ -330,6 +332,7 @@ impl TabManager {
                         terminal: None,
                         pty_master: None,
                         pty_killer: None,
+                        pty_writer: None,
                         ssh_shutdown: None,
                         ssh_sftp: None,
                         ssh_transfer_target: None,
@@ -451,6 +454,7 @@ impl TabManager {
                 terminal: None,
                 pty_master: None,
                 pty_killer: None,
+                pty_writer: None,
                 ssh_shutdown: None,
                 ssh_sftp: None,
                 ssh_transfer_target: None,
@@ -625,6 +629,7 @@ impl TabManager {
             terminal: None,
             pty_master: None,
             pty_killer: None,
+            pty_writer: None,
             ssh_shutdown: None,
             ssh_sftp: None,
             ssh_transfer_target: None,
@@ -669,6 +674,7 @@ impl TabManager {
             terminal: None,
             pty_master: None,
             pty_killer: None,
+            pty_writer: None,
             ssh_shutdown: None,
             ssh_sftp: None,
             ssh_transfer_target: None,
@@ -836,6 +842,7 @@ impl TabManager {
                             }
                             view
                         });
+                        let pty_writer = terminal.read(cx).share_stdin_writer();
                         let term_subs = wire_terminal_session(&terminal, None, cx);
                         if let Some(ref cwd) = cd_after {
                             let cmd = shell_cd_command(cwd);
@@ -848,6 +855,7 @@ impl TabManager {
                             });
                         }
                         pane.terminal = Some(terminal);
+                        pane.pty_writer = Some(pty_writer);
                         pane._term_subscriptions = term_subs;
                         pane.ssh_shutdown = Some(handles.shutdown);
                         pane.ssh_sftp = Some(handles.sftp);
@@ -1010,6 +1018,7 @@ impl TabManager {
             terminal: None,
             pty_master: None,
             pty_killer: None,
+            pty_writer: None,
             ssh_shutdown: None,
             ssh_sftp: None,
             ssh_transfer_target: None,
@@ -1158,6 +1167,7 @@ impl TabManager {
                             }
                             view
                         });
+                        let pty_writer = terminal.read(cx).share_stdin_writer();
                         let term_subs = wire_terminal_session(&terminal, working_dir.clone(), cx);
                         if let Some(ref cwd) = cd_after {
                             let cmd = shell_cd_command(cwd);
@@ -1182,6 +1192,7 @@ impl TabManager {
                         pane.terminal = Some(terminal);
                         pane.pty_master = Some(master);
                         pane.pty_killer = Some(killer);
+                        pane.pty_writer = Some(pty_writer);
                         pane._term_subscriptions = term_subs;
                         pane.state = ConnectionState::Connected;
                         pane.status_message = label_for_status;
@@ -1245,6 +1256,7 @@ impl TabManager {
             }
             view
         });
+        let pty_writer = terminal.read(cx).share_stdin_writer();
         let term_subs = wire_terminal_session(&terminal, working_dir.clone(), cx);
         terminal.read(cx).focus_handle().focus(window);
 
@@ -1290,6 +1302,7 @@ impl TabManager {
             terminal: Some(terminal),
             pty_master: Some(master),
             pty_killer: Some(killer),
+            pty_writer: Some(pty_writer),
             ssh_shutdown: None,
             ssh_sftp: None,
             ssh_transfer_target: None,
@@ -1485,6 +1498,7 @@ impl TabManager {
                             terminal: None,
                             pty_master: None,
                             pty_killer: None,
+                            pty_writer: None,
                             ssh_shutdown: None,
                             ssh_sftp: None,
                             ssh_transfer_target: None,
@@ -1936,16 +1950,18 @@ impl TabManager {
                 || pane.ssh_forwards.is_some()
                 || pane.ssh_shutdown.is_some()
                 || pane.pty_master.is_some()
+                || pane.pty_writer.is_some()
             {
                 let master = pane.pty_master.take();
                 let killer = pane.pty_killer.take();
+                let writer = pane.pty_writer.take();
                 drop(pane.ssh_forwards.take());
                 drop(pane.ssh_sftp.take());
                 drop(pane.ssh_transfer_target.take());
                 if let Some(tx) = pane.ssh_shutdown.take() {
                     let _ = tx.send(());
                 }
-                teardown_pty(killer, master);
+                teardown_pty(killer, master, writer);
             }
             cx.notify();
             return;
@@ -1974,13 +1990,14 @@ impl TabManager {
 
         let master = pane.pty_master.take();
         let killer = pane.pty_killer.take();
+        let writer = pane.pty_writer.take();
         drop(pane.ssh_forwards.take());
         drop(pane.ssh_sftp.take());
         drop(pane.ssh_transfer_target.take());
         if let Some(tx) = pane.ssh_shutdown.take() {
             let _ = tx.send(());
         }
-        teardown_pty(killer, master);
+        teardown_pty(killer, master, writer);
 
         if can_auto_docker {
             let container_id = docker_container.expect("checked above");
@@ -2663,6 +2680,7 @@ impl TabManager {
                             terminal: None,
                             pty_master: None,
                             pty_killer: None,
+                            pty_writer: None,
                             ssh_shutdown: None,
                             ssh_sftp: None,
                             ssh_transfer_target: None,
@@ -2927,7 +2945,9 @@ fn teardown_pane_io(pane: &mut PaneSession) {
     }
     let master = pane.pty_master.take();
     let killer = pane.pty_killer.take();
-    teardown_pty(killer, master);
+    // Take writer before dropping TerminalView so ClosePseudoConsole runs off-UI.
+    let writer = pane.pty_writer.take();
+    teardown_pty(killer, master, writer);
 }
 
 fn teardown_tab_io(tab: &mut TabSession) {

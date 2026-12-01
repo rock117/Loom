@@ -58,6 +58,7 @@ GPUI runs layout → prepaint → paint and input dispatch on the **window / UI 
 | Lock order inversion (e.g. store lock then term lock vs reverse) | Cross-thread or same-thread deadlock | Document order: prefer **no nested locks**; if needed, fixed global order |
 | Ctrl+click URL / Reveal / Open via sync `ShellExecuteW` on UI thread | Cold browser, missing association, or shell dialog blocks the click path → frozen / “hung” window | [`platform::open_url_detached`](../src/platform.rs) / `open_path_detached` (same class as path open) |
 | Transfers **Reveal** opens wrong folder (Desktop / Documents / This PC) | (1) `canonicalize()` → `\\?\C:\…` breaks Explorer. (2) `Command::arg("/select,\"…\"")` re-escapes quotes so Explorer misparses `/select` | Strip `\\?\` / `\\?\UNC\`; pass `/select,"…"` via **`raw_arg`** (not `.arg`). [`platform/windows.rs`](../src/platform/windows.rs) |
+| Local child ignores Ctrl+C → **close tab / quit Loom freezes** | UI thread `drop(TerminalView)` closes ConPTY stdin while child still alive → `ClosePseudoConsole` blocks | Keep shared `pty_writer` Arc on the pane; `teardown_pty` kills then drops writer/master **off UI** before dropping the view ([`local.rs`](../src/session/local.rs) / `teardown_pane_io`) |
 
 **Loom rules of thumb:**
 

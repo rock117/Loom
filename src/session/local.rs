@@ -121,10 +121,15 @@ impl LocalPty {
     }
 }
 
-/// Tear down a ConPTY/session off the UI thread (kill then drop master).
+/// Tear down a ConPTY/session off the UI thread (kill, then drop writer/master).
+///
+/// The stdin **writer** must be dropped here — not on the UI thread when closing
+/// a tab/window. If a child ignores Ctrl+C, closing the ConPTY write end on the
+/// UI thread blocks and freezes Loom (tab close and app quit).
 pub fn teardown_pty(
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
     master: Option<Arc<Mutex<Box<dyn MasterPty + Send>>>>,
+    writer: Option<Arc<Mutex<Box<dyn Write + Send>>>>,
 ) {
     thread::Builder::new()
         .name("pty-teardown".into())
@@ -132,6 +137,9 @@ pub fn teardown_pty(
             if let Some(mut killer) = killer {
                 let _ = killer.kill();
             }
+            // Drop writer after kill so ClosePseudoConsole is less likely to stall
+            // while a stubborn child is still attached.
+            drop(writer);
             drop(master);
         })
         .ok();

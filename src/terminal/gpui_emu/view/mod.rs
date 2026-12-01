@@ -682,6 +682,11 @@ impl TerminalView {
         }
     }
 
+    /// Extra Arc of the PTY/SSH stdin writer for off-UI teardown (see `teardown_pty`).
+    pub fn share_stdin_writer(&self) -> Arc<parking_lot::Mutex<Box<dyn Write + Send>>> {
+        self.stdin_writer.clone()
+    }
+
     /// Attach the local shell PID so Copy Path / Reveal can refresh cwd from the process.
     pub fn with_shell_pid(mut self, pid: Option<u32>) -> Self {
         self.shell_pid = pid;
