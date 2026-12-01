@@ -198,6 +198,29 @@ impl StatusBar {
             .child(child)
     }
 
+    /// Like [`segment`], but tooltip text is owned (full forward errors, etc.).
+    fn segment_tip(
+        id: impl Into<ElementId>,
+        cx: &mut Context<Self>,
+        tooltip: String,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        child: impl IntoElement,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(px(theme::SPACE_1))
+            .px(px(theme::SPACE_2))
+            .h_full()
+            .rounded(px(theme::RADIUS_SM))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::HOVER))
+            .tooltip(move |_, cx| Tooltip::text(tooltip.clone(), cx))
+            .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
+            .child(child)
+    }
+
     /// Cached session cwd (OSC / pane kind) — no `process_cwd` on the paint path.
     fn cached_cwd(pane: Option<&crate::ui::tab_manager::PaneSession>, cx: &App) -> Option<PathBuf> {
         let pane = pane?;
@@ -382,6 +405,9 @@ impl Render for StatusBar {
             let fwd_error_label = fwd_snap
                 .as_ref()
                 .and_then(|s| s.status_bar_error_label());
+            let fwd_error_tip = fwd_snap
+                .as_ref()
+                .and_then(|s| s.status_bar_error_tooltip());
             let fwd_label = match fwd_snap.as_ref() {
                 Some(snap) if fwd_listening == 1 && fwd_error_label.is_none() => snap
                     .rows
@@ -465,12 +491,15 @@ impl Render for StatusBar {
                         ),
                 ))
                 .when_some(cwd, |d, path| d.child(Self::cwd_segment(cx, path)))
-                .when_some(fwd_error_label.clone(), |d, err_label| {
-                    d.child(Self::segment(
+                .when_some(
+                    fwd_error_label
+                        .clone()
+                        .zip(fwd_error_tip.clone()),
+                    |d, (err_label, err_tip)| {
+                    d.child(Self::segment_tip(
                         "sb-fwd-err",
                         cx,
-                        "Port forward error — open Info",
-                        None,
+                        err_tip,
                         |_, _, cx| {
                             cx.emit(StatusBarEvent::FocusPortForwards);
                         },

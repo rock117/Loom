@@ -121,6 +121,43 @@ impl ForwardSnapshot {
 
         Some(format!("⇄ {} errors", errors.len()))
     }
+
+    /// Full forward-error text for status-bar tooltip (label may be truncated).
+    pub fn status_bar_error_tooltip(&self) -> Option<String> {
+        let errors: Vec<_> = self
+            .rows
+            .iter()
+            .filter_map(|r| match &r.status {
+                ForwardStatus::Error(msg) => Some((r.bind_port, r.name.as_str(), msg.as_str())),
+                _ => None,
+            })
+            .collect();
+
+        if errors.is_empty() {
+            return if self.forwarding_denied {
+                Some(
+                    "Server disabled TCP forwarding (AllowTcpForwarding)\nClick to open Info"
+                        .into(),
+                )
+            } else {
+                None
+            };
+        }
+
+        let mut lines: Vec<String> = errors
+            .iter()
+            .map(|(port, name, msg)| {
+                let name = name.trim();
+                if name.is_empty() {
+                    format!(":{port} — {msg}")
+                } else {
+                    format!("{name} (:{port}) — {msg}")
+                }
+            })
+            .collect();
+        lines.push("Click to open Info".into());
+        Some(lines.join("\n"))
+    }
 }
 
 fn truncate_status(s: &str, max_chars: usize) -> String {

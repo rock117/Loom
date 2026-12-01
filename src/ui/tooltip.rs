@@ -37,12 +37,20 @@ impl Tooltip {
 impl Render for Tooltip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let key = self.key.clone();
+        let lines: Vec<SharedString> = self
+            .text
+            .split('\n')
+            .map(|line| SharedString::from(line.to_string()))
+            .collect();
+        let multiline = lines.len() > 1;
         div()
             .flex()
-            .items_center()
+            .when(multiline, |d| d.flex_col().items_start())
+            .when(!multiline, |d| d.items_center())
             .gap(px(theme::SPACE_2))
             .px(px(theme::SPACE_2))
             .py(px(theme::SPACE_1))
+            .max_w(px(520.0))
             .rounded(px(theme::RADIUS_SM))
             .bg(theme::ELEVATED)
             .border_1()
@@ -50,7 +58,16 @@ impl Render for Tooltip {
             .shadow_md()
             .text_xs()
             .text_color(theme::TEXT)
-            .child(self.text.clone())
+            .when(multiline, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .children(lines.into_iter().map(|line| div().child(line))),
+                )
+            })
+            .when(!multiline, |d| d.child(self.text.clone()))
             .when_some(key, |d, key| {
                 d.child(
                     div()
