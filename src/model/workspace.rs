@@ -741,6 +741,9 @@ pub struct SettingsFile {
     /// Left gutter with absolute scrollback line numbers (1 = oldest in buffer).
     #[serde(default = "default_show_line_numbers")]
     pub show_line_numbers: bool,
+    /// Left gutter with each line's first-appearance time (YYYY/MM/DD HH:MM:SS).
+    #[serde(default = "default_show_line_times")]
+    pub show_line_times: bool,
     /// Client-side ANSI 16-color preset (does not change remote shell).
     #[serde(default)]
     pub ansi_palette: AnsiPalette,
@@ -756,6 +759,10 @@ pub struct SettingsFile {
 }
 
 fn default_show_line_numbers() -> bool {
+    true
+}
+
+fn default_show_line_times() -> bool {
     true
 }
 
@@ -795,6 +802,7 @@ impl Default for SettingsFile {
             font_family: crate::platform::monospace_font_family().into(),
             font_size: 14.0,
             show_line_numbers: true,
+            show_line_times: true,
             ansi_palette: AnsiPalette::Default,
             local_proxy_mode: LocalProxyMode::Off,
             local_proxy_url: None,

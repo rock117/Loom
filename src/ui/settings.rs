@@ -15,6 +15,7 @@ pub enum SettingsEvent {
     Import,
     FontSizeChanged(f32),
     LineNumbersChanged(bool),
+    LineTimesChanged(bool),
     AnsiPaletteChanged(AnsiPalette),
 }
 
@@ -149,6 +150,7 @@ impl Render for SettingsPanel {
         let font_family = settings.font_family.clone();
         let font_size = settings.font_size;
         let show_line_numbers = settings.show_line_numbers;
+        let show_line_times = settings.show_line_times;
         let ansi_palette = settings.ansi_palette;
         let proxy_mode = settings.local_proxy_mode;
         let proxy_url = settings.local_proxy_url.clone().unwrap_or_default();
@@ -644,6 +646,72 @@ impl Render for SettingsPanel {
                                                     v
                                                 });
                                                 cx.emit(SettingsEvent::LineNumbersChanged(enabled));
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(theme::TEXT)
+                                                    .child("Line times"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme::TEXT_MUTED)
+                                                    .child(
+                                                        "Left gutter: when each line first appeared",
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("settings-line-times")
+                                            .px_3()
+                                            .py_1()
+                                            .rounded(px(theme::RADIUS_SM))
+                                            .bg(if show_line_times {
+                                                theme::ACCENT
+                                            } else {
+                                                theme::BG
+                                            })
+                                            .border_1()
+                                            .border_color(if show_line_times {
+                                                theme::ACCENT
+                                            } else {
+                                                theme::BORDER
+                                            })
+                                            .text_sm()
+                                            .text_color(if show_line_times {
+                                                rgb(0xffffff).into()
+                                            } else {
+                                                theme::TEXT_MUTED
+                                            })
+                                            .cursor_pointer()
+                                            .child(if show_line_times { "On" } else { "Off" })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let enabled = this.store.update(cx, |s, cx| {
+                                                    s.settings.show_line_times =
+                                                        !s.settings.show_line_times;
+                                                    let v = s.settings.show_line_times;
+                                                    s.mark_dirty();
+                                                    s.persist_now();
+                                                    cx.notify();
+                                                    v
+                                                });
+                                                cx.emit(SettingsEvent::LineTimesChanged(enabled));
                                                 cx.notify();
                                             })),
                                     ),

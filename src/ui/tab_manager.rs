@@ -135,6 +135,7 @@ pub struct TabManager {
     pub active: Option<Uuid>,
     pub font_size: f32,
     pub show_line_numbers: bool,
+    pub show_line_times: bool,
     pub ansi_palette: AnsiPalette,
     app_bus: Entity<AppBus>,
 }
@@ -159,6 +160,7 @@ impl TabManager {
     pub fn new(
         font_size: f32,
         show_line_numbers: bool,
+        show_line_times: bool,
         ansi_palette: AnsiPalette,
         app_bus: Entity<AppBus>,
     ) -> Self {
@@ -167,6 +169,7 @@ impl TabManager {
             active: None,
             font_size,
             show_line_numbers,
+            show_line_times,
             ansi_palette,
             app_bus,
         }
@@ -766,6 +769,7 @@ impl TabManager {
         };
         let font_size = self.font_size;
         let show_line_numbers = self.show_line_numbers;
+        let show_line_times = self.show_line_times;
         let ansi_palette = self.ansi_palette;
         let label = format!("{user}@{host}:{port}");
         let is_docker = kind.is_docker_ssh();
@@ -832,7 +836,13 @@ impl TabManager {
                                 *docker_container = Some(ref_);
                             }
                         }
-                        let config = terminal_config(font_size, &family, show_line_numbers, ansi_palette);
+                        let config = terminal_config(
+                            font_size,
+                            &family,
+                            show_line_numbers,
+                            show_line_times,
+                            ansi_palette,
+                        );
                         let resize = handles.resize.clone();
                         let terminal = cx.new(|cx| {
                             let mut view = TerminalView::new(handles.writer, handles.reader, config, cx)
@@ -1084,6 +1094,7 @@ impl TabManager {
         };
         let font_size = self.font_size;
         let show_line_numbers = self.show_line_numbers;
+        let show_line_times = self.show_line_times;
         let ansi_palette = self.ansi_palette;
         let label_for_status = kind.summary();
         let cwd_for_ui = spawn_cwd.clone();
@@ -1145,8 +1156,13 @@ impl TabManager {
                         } else {
                             font_family
                         };
-                        let config =
-                            terminal_config(font_size, &family, show_line_numbers, ansi_palette);
+                        let config = terminal_config(
+                            font_size,
+                            &family,
+                            show_line_numbers,
+                            show_line_times,
+                            ansi_palette,
+                        );
                         let master = pty.master.clone();
                         let killer = pty.killer;
                         let resize = LocalPty::resize_callback(master.clone());
@@ -1238,6 +1254,7 @@ impl TabManager {
             self.font_size,
             family,
             self.show_line_numbers,
+            self.show_line_times,
             self.ansi_palette,
         );
         let working_dir = if kind.is_docker_local() {
@@ -2427,6 +2444,22 @@ impl TabManager {
         cx.notify();
     }
 
+    pub fn set_show_line_times(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.show_line_times = enabled;
+        for tab in &self.tabs {
+            for pane in tab.panes.values() {
+                if let Some(term) = &pane.terminal {
+                    term.update(cx, |terminal, cx| {
+                        let mut config = terminal.config().clone();
+                        config.show_line_times = enabled;
+                        terminal.update_config(config, cx);
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
     pub fn set_ansi_palette(&mut self, palette: AnsiPalette, cx: &mut Context<Self>) {
         self.ansi_palette = palette;
         for tab in &self.tabs {
@@ -3019,6 +3052,7 @@ fn terminal_config(
     font_size: f32,
     font_family: &str,
     show_line_numbers: bool,
+    show_line_times: bool,
     ansi_palette: AnsiPalette,
 ) -> TerminalConfig {
     TerminalConfig {
@@ -3030,6 +3064,7 @@ fn terminal_config(
         line_height_multiplier: 1.2,
         padding: Edges::all(px(theme::SPACE_2)),
         show_line_numbers,
+        show_line_times,
         colors: ansi_color_palette(ansi_palette),
     }
 }

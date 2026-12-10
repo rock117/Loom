@@ -45,6 +45,7 @@
 //! [`process_bytes`]: TerminalState::process_bytes
 
 use super::event::GpuiEventProxy;
+use super::line_time::{self, LineTimestamps};
 use super::osc::OscSidecar;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::{Config, Term, TermMode};
@@ -132,6 +133,9 @@ pub struct TerminalState {
     /// Side-channel OSC observer (cwd via OSC 7 / 9;9).
     osc: OscSidecar,
 
+    /// First-appearance time per scrollback line (absolute index).
+    line_times: LineTimestamps,
+
     /// Number of columns in the terminal.
     cols: usize,
 
@@ -191,6 +195,7 @@ impl TerminalState {
             term: Arc::new(Mutex::new(term)),
             parser,
             osc: OscSidecar::new(),
+            line_times: LineTimestamps::new(),
             cols,
             rows,
         }
@@ -219,12 +224,20 @@ impl TerminalState {
     /// ```
     pub fn process_bytes(&mut self, bytes: &[u8]) {
         let mut term = self.term.lock();
+        let pre_len = term.history_size() + term.screen_lines();
+        let pre_fps = line_time::sample_fps(&term, pre_len);
         // The parser.advance method calls handler methods on the Term
         // The Term implements the Handler trait from the VTE crate
         self.parser.advance(&mut *term, bytes);
+        self.line_times.sync_after(&term, &pre_fps, pre_len);
         drop(term);
         // alacritty does not emit OSC 7 — observe on a side-channel parser.
         self.osc.advance(bytes);
+    }
+
+    /// Per-line first-appearance timestamps (aligned with scrollback).
+    pub fn line_times(&self) -> &LineTimestamps {
+        &self.line_times
     }
 
     /// Shell-reported cwd from the latest OSC 7 / OSC 9;9 (if any).

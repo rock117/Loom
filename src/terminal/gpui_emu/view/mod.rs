@@ -148,6 +148,9 @@ pub struct TerminalConfig {
     /// Paint a left gutter with absolute scrollback line numbers (1 = oldest).
     pub show_line_numbers: bool,
 
+    /// Paint a left gutter with each line's first-appearance time (YYYY/MM/DD HH:MM:SS).
+    pub show_line_times: bool,
+
     /// Color palette for terminal colors (16 ANSI colors, 256 extended colors,
     /// foreground, background, and cursor colors)
     pub colors: ColorPalette,
@@ -164,6 +167,7 @@ impl Default for TerminalConfig {
             line_height_multiplier: 1.2,
             padding: Edges::all(px(0.0)),
             show_line_numbers: true,
+            show_line_times: true,
             colors: ColorPalette::default(),
         }
     }
@@ -523,6 +527,11 @@ const SELECTION_SCROLL_MAX_LINES: i32 = 3;
 const SCROLLBAR_WIDTH: f32 = 10.0;
 const SCROLLBAR_MIN_THUMB: f32 = 24.0;
 const LINE_NUMBER_PAD: f32 = 6.0;
+/// "YYYY/MM/DD HH:MM:SS" width in cells for the left time gutter.
+const LINE_TIME_CHARS: f32 = 19.0;
+const LINE_TIME_PAD: f32 = 6.0;
+/// Gap between the timestamp text and terminal content (right side of time gutter).
+const LINE_TIME_CONTENT_GAP: f32 = 12.0;
 
 impl TerminalView {
     /// Create a new terminal with provided I/O streams.
@@ -1194,7 +1203,7 @@ impl TerminalView {
             return None;
         }
 
-        let gutter = self.line_number_gutter_width();
+        let gutter = self.left_gutter_width();
         let origin_x = self.last_bounds.origin.x + self.config.padding.left + px(gutter);
         let origin_y = self.last_bounds.origin.y + self.config.padding.top;
         let rel_x: f32 = (position.x - origin_x).into();
@@ -1232,7 +1241,7 @@ impl TerminalView {
         if cell_w <= 0.0 || cell_h <= 0.0 {
             return None;
         }
-        let gutter = self.line_number_gutter_width();
+        let gutter = self.left_gutter_width();
         let origin_x = self.last_bounds.origin.x + self.config.padding.left + px(gutter);
         let origin_y = self.last_bounds.origin.y + self.config.padding.top;
         let rel_x: f32 = (position.x - origin_x).into();
@@ -1500,6 +1509,25 @@ impl TerminalView {
         let max_num = (self.config.scrollback + self.state.rows()).max(1);
         let digits = ((max_num as f32).log10().floor() as usize + 1).max(2);
         digits as f32 * cell_w + LINE_NUMBER_PAD * 2.0
+    }
+
+    /// Width of the optional left first-appearance time gutter (0 when off).
+    ///
+    /// Safe while paint already holds `term_arc` — no term lock.
+    fn line_time_gutter_width(&self) -> f32 {
+        if !self.config.show_line_times {
+            return 0.0;
+        }
+        let cell_w: f32 = self.renderer.cell_width.into();
+        if cell_w <= 0.0 {
+            return 0.0;
+        }
+        LINE_TIME_CHARS * cell_w * 0.85 + LINE_TIME_PAD + LINE_TIME_CONTENT_GAP
+    }
+
+    /// Combined left chrome (line numbers + times). Safe under term lock.
+    fn left_gutter_width(&self) -> f32 {
+        self.line_number_gutter_width() + self.line_time_gutter_width()
     }
 
     fn copy_selection_to_clipboard(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1882,7 +1910,7 @@ impl TerminalView {
         if cell_w <= px(0.0) || cell_h <= px(0.0) {
             return None;
         }
-        let gutter = self.line_number_gutter_width();
+        let gutter = self.left_gutter_width();
         let (col, row) = self.state.with_term(|term| {
             let grid = term.grid();
             let cursor = grid.cursor.point;
@@ -2009,6 +2037,7 @@ fn paint_line_number_gutter(
     term: &alacritty_terminal::Term<GpuiEventProxy>,
     pad: Edges<Pixels>,
     gutter: f32,
+    draw_sep: bool,
     font_family: &str,
     font_size: Pixels,
     cell_h: Pixels,
@@ -2029,24 +2058,26 @@ fn paint_line_number_gutter(
     let base_height = cell_h / line_height_multiplier;
     let vertical_offset = (cell_h - base_height) / 2.0;
 
-    let sep_x = bounds.origin.x + pad.left + px(gutter) - px(1.0);
-    window.paint_quad(quad(
-        Bounds {
-            origin: Point {
-                x: sep_x,
-                y: bounds.origin.y + pad.top,
+    if draw_sep {
+        let sep_x = bounds.origin.x + pad.left + px(gutter) - px(1.0);
+        window.paint_quad(quad(
+            Bounds {
+                origin: Point {
+                    x: sep_x,
+                    y: bounds.origin.y + pad.top,
+                },
+                size: Size {
+                    width: px(1.0),
+                    height: (bounds.size.height - pad.top - pad.bottom).max(px(0.0)),
+                },
             },
-            size: Size {
-                width: px(1.0),
-                height: (bounds.size.height - pad.top - pad.bottom).max(px(0.0)),
-            },
-        },
-        px(0.0),
-        hsla(0.0, 0.0, 1.0, 0.06),
-        Edges::default(),
-        transparent_black(),
-        Default::default(),
-    ));
+            px(0.0),
+            hsla(0.0, 0.0, 1.0, 0.06),
+            Edges::default(),
+            transparent_black(),
+            Default::default(),
+        ));
+    }
 
     for line_idx in 0..num_lines {
         let point = viewport_to_point(display_offset, AlacPoint::new(line_idx, Column(0)));
@@ -2072,6 +2103,86 @@ fn paint_line_number_gutter(
                 .shape_line(SharedString::from(label), draw_size, &[text_run], None);
         let text_w: f32 = shaped.width.into();
         let x = bounds.origin.x + pad.left + px(gutter - LINE_NUMBER_PAD - text_w);
+        let y = bounds.origin.y + pad.top + cell_h * (line_idx as f32) + vertical_offset;
+        let _ = shaped.paint(Point { x, y }, cell_h, window, cx);
+    }
+}
+
+fn paint_line_time_gutter(
+    bounds: Bounds<Pixels>,
+    term: &alacritty_terminal::Term<GpuiEventProxy>,
+    times: &super::line_time::LineTimestamps,
+    pad: Edges<Pixels>,
+    // Offset from pad.left (usually the line-number gutter width).
+    x_offset: f32,
+    gutter_w: f32,
+    font_family: &str,
+    font_size: Pixels,
+    cell_h: Pixels,
+    line_height_multiplier: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::index::{Column, Point as AlacPoint};
+    use alacritty_terminal::term::viewport_to_point;
+    use gpui::{Font, FontFeatures, FontStyle, FontWeight, SharedString, TextRun};
+
+    let history = term.history_size() as i32;
+    let display_offset = term.grid().display_offset();
+    let num_lines = term.screen_lines();
+    let color = theme::TEXT_DISABLED;
+    let draw_size = font_size * 0.85;
+    let base_height = cell_h / line_height_multiplier;
+    let vertical_offset = (cell_h - base_height) / 2.0;
+
+    // Left stack: [line numbers][times] | content — leave a clear gap before content.
+    let gutter_left = bounds.origin.x + pad.left + px(x_offset);
+    let sep_x = gutter_left + px(gutter_w) - px(LINE_TIME_CONTENT_GAP * 0.5) - px(1.0);
+    window.paint_quad(quad(
+        Bounds {
+            origin: Point {
+                x: sep_x,
+                y: bounds.origin.y + pad.top,
+            },
+            size: Size {
+                width: px(1.0),
+                height: (bounds.size.height - pad.top - pad.bottom).max(px(0.0)),
+            },
+        },
+        px(0.0),
+        hsla(0.0, 0.0, 1.0, 0.06),
+        Edges::default(),
+        transparent_black(),
+        Default::default(),
+    ));
+
+    for line_idx in 0..num_lines {
+        let point = viewport_to_point(display_offset, AlacPoint::new(line_idx, Column(0)));
+        let abs = (point.line.0 + history).max(0) as usize;
+        let Some(ts) = times.get(abs) else {
+            continue;
+        };
+        let label = ts.format("%Y/%m/%d %H:%M:%S").to_string();
+        let text_run = TextRun {
+            len: label.len(),
+            font: Font {
+                family: SharedString::from(font_family.to_string()),
+                features: FontFeatures::default(),
+                fallbacks: None,
+                weight: FontWeight::NORMAL,
+                style: FontStyle::Normal,
+            },
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped =
+            window
+                .text_system()
+                .shape_line(SharedString::from(label), draw_size, &[text_run], None);
+        let x = gutter_left + px(LINE_TIME_PAD);
         let y = bounds.origin.y + pad.top + cell_h * (line_idx as f32) + vertical_offset;
         let _ = shaped.paint(Point { x, y }, cell_h, window, cx);
     }
@@ -2312,14 +2423,14 @@ impl Render for TerminalView {
                         );
 
                         let measured_renderer = view_paint.read(cx).renderer.clone();
-                        let line_gutter = px(view_paint.read(cx).line_number_gutter_width());
+                        let left_gutter = px(view_paint.read(cx).left_gutter_width());
 
-                        // Leave gutters for line numbers (left) and overlay scrollbar (right).
+                        // Leave gutters for line numbers + times (left) and overlay scrollbar (right).
                         let scrollbar_gutter = px(SCROLLBAR_WIDTH + 2.0);
                         let available_width: f32 = (bounds.size.width
                             - padding.left
                             - padding.right
-                            - line_gutter
+                            - left_gutter
                             - scrollbar_gutter)
                             .into();
                         let available_height: f32 =
@@ -2358,20 +2469,41 @@ impl Render for TerminalView {
                         // Gather paint config before / without nested term locks.
                         // `state_arc` is already held below — never call `with_term` here.
                         let show_line_numbers = view_paint.read(cx).config.show_line_numbers;
+                        let show_line_times = view_paint.read(cx).config.show_line_times;
                         let base_pad = view_paint.read(cx).config.padding;
                         let line_gutter_w = view_paint.read(cx).line_number_gutter_width();
-                        let line_nums = show_line_numbers.then(|| {
-                            (
-                                line_gutter_w,
-                                base_pad,
-                                view_paint.read(cx).renderer.font_family.clone(),
-                                view_paint.read(cx).renderer.font_size,
-                                view_paint.read(cx).renderer.cell_height,
-                                view_paint.read(cx).renderer.line_height_multiplier,
-                            )
-                        });
+                        let time_gutter_w = view_paint.read(cx).line_time_gutter_width();
+                        let gutter_font = (
+                            view_paint.read(cx).renderer.font_family.clone(),
+                            view_paint.read(cx).renderer.font_size,
+                            view_paint.read(cx).renderer.cell_height,
+                            view_paint.read(cx).renderer.line_height_multiplier,
+                        );
+                        let line_nums = show_line_numbers.then_some((
+                            line_gutter_w,
+                            base_pad,
+                            !show_line_times,
+                            gutter_font.0.clone(),
+                            gutter_font.1,
+                            gutter_font.2,
+                            gutter_font.3,
+                        ));
+                        // Times sit after line numbers: [nums][times] | content
+                        let line_times = show_line_times.then_some((
+                            line_gutter_w,
+                            time_gutter_w,
+                            base_pad,
+                            gutter_font.0,
+                            gutter_font.1,
+                            gutter_font.2,
+                            gutter_font.3,
+                        ));
+                        // Snapshot timestamps before taking the term lock (separate from term mutex).
+                        let time_snapshot = show_line_times
+                            .then(|| view_paint.read(cx).state.line_times().clone());
                         let mut content_pad = base_pad;
-                        content_pad.left = content_pad.left + px(line_gutter_w);
+                        content_pad.left =
+                            content_pad.left + px(line_gutter_w) + px(time_gutter_w);
 
                         let mut term = state_arc.lock();
                         let current_cols = term.columns();
@@ -2398,11 +2530,34 @@ impl Render for TerminalView {
                             window,
                             cx,
                         );
-                        if let Some((gutter, pad, family, font_size, cell_h, mult)) = line_nums {
+                        if let Some((gutter, pad, draw_sep, family, font_size, cell_h, mult)) =
+                            line_nums
+                        {
                             paint_line_number_gutter(
                                 bounds,
                                 &term,
                                 pad,
+                                gutter,
+                                draw_sep,
+                                &family,
+                                font_size,
+                                cell_h,
+                                mult,
+                                window,
+                                cx,
+                            );
+                        }
+                        if let (
+                            Some((x_offset, gutter, pad, family, font_size, cell_h, mult)),
+                            Some(times),
+                        ) = (line_times, time_snapshot.as_ref())
+                        {
+                            paint_line_time_gutter(
+                                bounds,
+                                &term,
+                                times,
+                                pad,
+                                x_offset,
                                 gutter,
                                 &family,
                                 font_size,

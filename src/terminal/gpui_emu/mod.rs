@@ -5,6 +5,7 @@ mod colors;
 mod event;
 mod hyperlink;
 mod input;
+mod line_time;
 mod osc;
 mod render;
 mod terminal;
