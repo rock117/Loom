@@ -809,6 +809,20 @@ impl Render for TabBar {
                     .items_center()
                     .gap(px(theme::SPACE_1))
                     .overflow_x_scroll()
+                    // Double-click on empty strip area (no tab chip) → new local shell tab.
+                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                        if event.click_count() < 2 {
+                            return;
+                        }
+                        if this.rename.is_some() {
+                            this.commit_rename(cx);
+                        }
+                        this.close_split_menu(cx);
+                        this.close_tab_list(cx);
+                        this.close_context_menu(cx);
+                        cx.emit(TabBarEvent::NewTab);
+                        cx.stop_propagation();
+                    }))
                     .children(items.iter().cloned().map(
                         |(id, title, is_active, via_jump, kind_icon, kind_color)| {
                         let is_renaming = renaming_id == Some(id);
@@ -891,8 +905,10 @@ impl Render for TabBar {
                                         }),
                                     )
                                     .on_click(cx.listener(move |this, _, window, cx| {
+                                        // Chip clicks must not reach the strip's
+                                        // double-click → New Tab handler.
+                                        cx.stop_propagation();
                                         if this.rename.as_ref().is_some_and(|r| r.tab_id == id) {
-                                            cx.stop_propagation();
                                             return;
                                         }
                                         this.close_split_menu(cx);
