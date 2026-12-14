@@ -135,6 +135,8 @@ struct TransferMenu {
 struct EntryMenu {
     path: String,
     position: Point<Pixels>,
+    /// Flyout under "Compress ▸".
+    compress_open: bool,
 }
 
 struct PathBarMenu {
@@ -6146,6 +6148,7 @@ impl ContextPanel {
                                             this.entry_menu = Some(EntryMenu {
                                                 path: path.clone(),
                                                 position: event.position,
+                                                compress_open: false,
                                             });
                                             cx.notify();
                                             cx.stop_propagation();
@@ -6659,6 +6662,7 @@ impl ContextPanel {
         let path_for_host = path.clone();
         let path_for_reveal = path.clone();
         let position = menu.position;
+        let compress_open = menu.compress_open;
         let entry = self.entries.iter().find(|e| e.path == path)?;
         let is_dir = entry.is_dir;
         let is_local = self.files_kind == Some(FilesKind::Local);
@@ -6677,169 +6681,217 @@ impl ContextPanel {
                     })
                     .child(
                         div()
-                            .min_w(px(160.0))
-                            .p(px(theme::SPACE_1))
-                            .rounded(px(theme::RADIUS))
-                            .bg(theme::ELEVATED)
-                            .border_1()
-                            .border_color(theme::BORDER)
-                            .shadow_md()
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .gap(px(theme::SPACE_1))
                             .occlude()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(self.transfer_menu_item(
-                                "file-ctx-copy-path",
-                                "Copy path",
-                                true,
-                                cx,
-                                move |this, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        path_for_copy.clone(),
-                                    ));
-                                    this.entry_menu = None;
-                                },
-                            ))
-                            .when(host_path.is_some(), |d| {
-                                let host = host_path.clone().unwrap_or_default();
-                                d.child(self.transfer_menu_item(
-                                    "file-ctx-copy-host-path",
-                                    "Copy host path",
-                                    true,
-                                    cx,
-                                    move |this, _, cx| {
-                                        let text = this
-                                            .docker_host_path_for(&path_for_host)
-                                            .unwrap_or_else(|| host.clone());
-                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                        cx.emit(ContextPanelEvent::Toast(
-                                            "Copied host path".into(),
-                                        ));
-                                        this.entry_menu = None;
-                                    },
-                                ))
-                            })
-                            .when(!is_dir && is_local, |d| {
-                                d.child(self.transfer_menu_item(
-                                    "file-ctx-open",
-                                    "Open",
-                                    true,
-                                    cx,
-                                    |this, _, cx| {
-                                        this.entry_menu = None;
-                                        this.open_selected(cx);
-                                    },
-                                ))
-                            })
-                            .child(self.transfer_menu_item(
-                                "file-ctx-new",
-                                "New folder…",
-                                true,
-                                cx,
-                                |this, window, cx| this.begin_new_folder(window, cx),
-                            ))
-                            .child(self.transfer_menu_item(
-                                "file-ctx-rename",
-                                "Rename…",
-                                true,
-                                cx,
-                                |this, window, cx| this.begin_rename_selected(window, cx),
-                            ))
-                            .child(self.transfer_menu_item(
-                                "file-ctx-chmod",
-                                "Permissions…",
-                                true,
-                                cx,
-                                |this, window, cx| this.begin_chmod_selected(window, cx),
-                            ))
-                            .child(self.transfer_menu_item(
-                                "file-ctx-delete",
-                                "Delete…",
-                                true,
-                                cx,
-                                |this, _, cx| this.begin_delete_selected(cx),
-                            ))
-                            .child(self.transfer_menu_item(
-                                "file-ctx-zip",
-                                "Compress as Zip",
-                                true,
-                                cx,
-                                {
-                                    let path = path.clone();
-                                    move |this, _, cx| {
-                                        this.start_compress(path.clone(), CompressFormat::Zip, cx)
-                                    }
-                                },
-                            ))
-                            .child(self.transfer_menu_item(
-                                "file-ctx-tar",
-                                "Compress as Tar",
-                                true,
-                                cx,
-                                {
-                                    let path = path.clone();
-                                    move |this, _, cx| {
-                                        this.start_compress(path.clone(), CompressFormat::Tar, cx)
-                                    }
-                                },
-                            ))
-                            .child(self.transfer_menu_item(
-                                "file-ctx-targz",
-                                "Compress as Tar.gz",
-                                true,
-                                cx,
-                                {
-                                    let path = path.clone();
-                                    move |this, _, cx| {
-                                        this.start_compress(
-                                            path.clone(),
-                                            CompressFormat::TarGz,
+                            .child(
+                                div()
+                                    .min_w(px(180.0))
+                                    .p(px(theme::SPACE_1))
+                                    .rounded(px(theme::RADIUS))
+                                    .bg(theme::ELEVATED)
+                                    .border_1()
+                                    .border_color(theme::BORDER)
+                                    .shadow_md()
+                                    .child(self.transfer_menu_item(
+                                        "file-ctx-copy-path",
+                                        "Copy path",
+                                        true,
+                                        cx,
+                                        move |this, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                path_for_copy.clone(),
+                                            ));
+                                            this.entry_menu = None;
+                                        },
+                                    ))
+                                    .when(host_path.is_some(), |d| {
+                                        let host = host_path.clone().unwrap_or_default();
+                                        d.child(self.transfer_menu_item(
+                                            "file-ctx-copy-host-path",
+                                            "Copy host path",
+                                            true,
                                             cx,
-                                        )
-                                    }
-                                },
-                            ))
-                            .when(!is_dir, |d| {
-                                let path = path.clone();
-                                d.child(self.transfer_menu_item(
-                                    "file-ctx-gzip",
-                                    "Compress as Gzip",
-                                    true,
-                                    cx,
-                                    move |this, _, cx| {
-                                        this.start_compress(
-                                            path.clone(),
-                                            CompressFormat::Gzip,
+                                            move |this, _, cx| {
+                                                let text = this
+                                                    .docker_host_path_for(&path_for_host)
+                                                    .unwrap_or_else(|| host.clone());
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    text,
+                                                ));
+                                                cx.emit(ContextPanelEvent::Toast(
+                                                    "Copied host path".into(),
+                                                ));
+                                                this.entry_menu = None;
+                                            },
+                                        ))
+                                    })
+                                    .when(!is_dir && is_local, |d| {
+                                        d.child(self.transfer_menu_item(
+                                            "file-ctx-open",
+                                            "Open",
+                                            true,
                                             cx,
-                                        )
-                                    },
-                                ))
-                            })
-                            .when(is_local, |d| {
-                                d.child(self.transfer_menu_item(
-                                    "file-ctx-reveal",
-                                    "Reveal in File Explorer",
-                                    true,
-                                    cx,
-                                    move |this, _, _cx| {
-                                        let _ = platform::reveal_in_file_manager(Path::new(
-                                            &path_for_reveal,
-                                        ));
-                                        this.entry_menu = None;
-                                    },
-                                ))
-                            })
-                            .when(!is_local, |d| {
-                                d.child(self.transfer_menu_item(
-                                    "file-ctx-download",
-                                    "Download",
-                                    true,
-                                    cx,
-                                    |this, _, cx| this.download_selected(cx),
-                                ))
+                                            |this, _, cx| {
+                                                this.entry_menu = None;
+                                                this.open_selected(cx);
+                                            },
+                                        ))
+                                    })
+                                    .child(self.transfer_menu_item(
+                                        "file-ctx-new",
+                                        "New folder…",
+                                        true,
+                                        cx,
+                                        |this, window, cx| this.begin_new_folder(window, cx),
+                                    ))
+                                    .child(self.transfer_menu_item(
+                                        "file-ctx-rename",
+                                        "Rename…",
+                                        true,
+                                        cx,
+                                        |this, window, cx| this.begin_rename_selected(window, cx),
+                                    ))
+                                    .child(self.transfer_menu_item(
+                                        "file-ctx-chmod",
+                                        "Permissions…",
+                                        true,
+                                        cx,
+                                        |this, window, cx| this.begin_chmod_selected(window, cx),
+                                    ))
+                                    .child(self.transfer_menu_item(
+                                        "file-ctx-delete",
+                                        "Delete…",
+                                        true,
+                                        cx,
+                                        |this, _, cx| this.begin_delete_selected(cx),
+                                    ))
+                                    .child(self.compress_menu_toggle(compress_open, cx))
+                                    .when(is_local, |d| {
+                                        d.child(self.transfer_menu_item(
+                                            "file-ctx-reveal",
+                                            "Reveal in File Explorer",
+                                            true,
+                                            cx,
+                                            move |this, _, _cx| {
+                                                let _ = platform::reveal_in_file_manager(
+                                                    Path::new(&path_for_reveal),
+                                                );
+                                                this.entry_menu = None;
+                                            },
+                                        ))
+                                    })
+                                    .when(!is_local, |d| {
+                                        d.child(self.transfer_menu_item(
+                                            "file-ctx-download",
+                                            "Download",
+                                            true,
+                                            cx,
+                                            |this, _, cx| this.download_selected(cx),
+                                        ))
+                                    }),
+                            )
+                            .when(compress_open, |d| {
+                                d.child(self.compress_format_flyout(path, is_dir, cx))
                             }),
                     ),
             )
             .into_any_element(),
         )
+    }
+
+    fn compress_menu_toggle(&self, open: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("file-ctx-compress-toggle")
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(theme::SPACE_2))
+            .py(px(theme::SPACE_1))
+            .rounded(px(theme::RADIUS_SM))
+            .text_sm()
+            .text_color(theme::TEXT)
+            .cursor_pointer()
+            .when(open, |d| d.bg(theme::HOVER))
+            .hover(|s| s.bg(theme::HOVER))
+            .child("Compress")
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::TEXT_MUTED)
+                    .child("▸"),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(menu) = this.entry_menu.as_mut() {
+                    menu.compress_open = !menu.compress_open;
+                }
+                cx.notify();
+                cx.stop_propagation();
+            }))
+    }
+
+    fn compress_format_flyout(
+        &self,
+        path: String,
+        is_dir: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let path_zip = path.clone();
+        let path_tar = path.clone();
+        let path_targz = path.clone();
+        let path_gzip = path;
+
+        div()
+            .id("file-ctx-compress-flyout")
+            .min_w(px(120.0))
+            .p(px(theme::SPACE_1))
+            .rounded(px(theme::RADIUS))
+            .bg(theme::ELEVATED)
+            .border_1()
+            .border_color(theme::BORDER)
+            .shadow_md()
+            .child(self.transfer_menu_item(
+                "file-ctx-zip",
+                "Zip",
+                true,
+                cx,
+                move |this, _, cx| {
+                    this.start_compress(path_zip.clone(), CompressFormat::Zip, cx)
+                },
+            ))
+            .child(self.transfer_menu_item(
+                "file-ctx-tar",
+                "Tar",
+                true,
+                cx,
+                move |this, _, cx| {
+                    this.start_compress(path_tar.clone(), CompressFormat::Tar, cx)
+                },
+            ))
+            .child(self.transfer_menu_item(
+                "file-ctx-targz",
+                "Tar.gz",
+                true,
+                cx,
+                move |this, _, cx| {
+                    this.start_compress(path_targz.clone(), CompressFormat::TarGz, cx)
+                },
+            ))
+            .when(!is_dir, |d| {
+                d.child(self.transfer_menu_item(
+                    "file-ctx-gzip",
+                    "Gzip",
+                    true,
+                    cx,
+                    move |this, _, cx| {
+                        this.start_compress(path_gzip.clone(), CompressFormat::Gzip, cx)
+                    },
+                ))
+            })
     }
 
     fn transfer_menu_item(
