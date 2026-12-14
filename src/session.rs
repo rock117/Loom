@@ -1,5 +1,6 @@
 //! Local PTY and SSH session backends.
 
+pub mod compress;
 pub mod credentials;
 pub mod docker;
 pub mod docker_fs;

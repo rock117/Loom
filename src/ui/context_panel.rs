@@ -13,6 +13,7 @@ use crate::model::{
     save_transfer_history, scope_key_from_parts, suggest_free_bind_port,
 };
 use crate::platform;
+use crate::session::compress::{self, CompressFormat};
 use crate::session::docker;
 use crate::session::docker_fs;
 use crate::session::host_info::{self, HostSnapshot};
@@ -2880,6 +2881,190 @@ impl ContextPanel {
             name: entry.name.clone(),
         });
         cx.notify();
+    }
+
+    /// Compress the entry under the context menu (single item; no multi-select).
+    fn start_compress(&mut self, path: String, format: CompressFormat, cx: &mut Context<Self>) {
+        let Some(entry) = self.entries.iter().find(|e| e.path == path) else {
+            return;
+        };
+        if entry.is_dir && !format.allows_dir() {
+            self.error = Some("Gzip only supports a single file".into());
+            cx.notify();
+            return;
+        }
+        let name = entry.name.clone();
+        self.entry_menu = None;
+        cx.emit(ContextPanelEvent::Toast(format!(
+            "Compressing “{name}” as {}…",
+            format.label()
+        ).into()));
+
+        match self.files_kind {
+            Some(FilesKind::Local) => {
+                let src = PathBuf::from(&path);
+                cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_spawn(async move { compress::compress_local(&src, format) })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        match result {
+                            Ok(dest) => {
+                                let created = dest
+                                    .file_name()
+                                    .map(|s| s.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| dest.display().to_string());
+                                cx.emit(ContextPanelEvent::Toast(format!(
+                                    "Created {created}"
+                                ).into()));
+                                if let Some(cwd) = this.cwd.clone() {
+                                    this.load_dir(cwd, cx);
+                                }
+                            }
+                            Err(err) => {
+                                this.error = Some(format!("{err:#}"));
+                                cx.emit(ContextPanelEvent::Toast(format!(
+                                    "Compress failed: {err:#}"
+                                ).into()));
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            Some(FilesKind::Sftp) => {
+                let Some((_, sftp)) = self.focused_sftp(cx) else {
+                    self.error = Some("SFTP unavailable".into());
+                    cx.notify();
+                    return;
+                };
+                let (tx, rx) = flume::bounded(1);
+                if sftp
+                    .request(SftpRequest::Compress {
+                        path: path.clone(),
+                        format,
+                        reply: tx,
+                    })
+                    .is_err()
+                {
+                    self.error = Some("SSH session unavailable".into());
+                    cx.notify();
+                    return;
+                }
+                cx.spawn(async move |this, cx| {
+                    let result = rx.recv_async().await;
+                    this.update(cx, |this, cx| {
+                        match result {
+                            Ok(Ok(dest)) => {
+                                let created = dest.rsplit('/').next().unwrap_or(&dest);
+                                cx.emit(ContextPanelEvent::Toast(format!(
+                                    "Created {created}"
+                                ).into()));
+                                if let Some(cwd) = this.cwd.clone() {
+                                    this.load_dir(cwd, cx);
+                                }
+                            }
+                            Ok(Err(err)) => {
+                                this.error = Some(format!("{err:#}"));
+                                cx.emit(ContextPanelEvent::Toast(format!(
+                                    "Compress failed: {err:#}"
+                                ).into()));
+                            }
+                            Err(_) => {
+                                this.error = Some("Compress cancelled".into());
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            Some(FilesKind::Docker) => {
+                let Some((_, container, sftp)) = self.focused_docker(cx) else {
+                    self.error = Some("Docker session unavailable".into());
+                    cx.notify();
+                    return;
+                };
+                if let Some(sftp) = sftp {
+                    let (tx, rx) = flume::bounded(1);
+                    if sftp
+                        .request(SftpRequest::DockerCompress {
+                            container,
+                            path: path.clone(),
+                            format,
+                            reply: tx,
+                        })
+                        .is_err()
+                    {
+                        self.error = Some("SSH session unavailable".into());
+                        cx.notify();
+                        return;
+                    }
+                    cx.spawn(async move |this, cx| {
+                        let result = rx.recv_async().await;
+                        this.update(cx, |this, cx| {
+                            match result {
+                                Ok(Ok(dest)) => {
+                                    let created = dest.rsplit('/').next().unwrap_or(&dest);
+                                    cx.emit(ContextPanelEvent::Toast(format!(
+                                        "Created {created}"
+                                    ).into()));
+                                    if let Some(cwd) = this.cwd.clone() {
+                                        this.load_dir(cwd, cx);
+                                    }
+                                }
+                                Ok(Err(err)) => {
+                                    this.error = Some(format!("{err:#}"));
+                                    cx.emit(ContextPanelEvent::Toast(format!(
+                                        "Compress failed: {err:#}"
+                                    ).into()));
+                                }
+                                Err(_) => {
+                                    this.error = Some("Compress cancelled".into());
+                                }
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                    .detach();
+                    return;
+                }
+                cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_spawn(async move {
+                            compress::compress_docker_local(&container, &path, format)
+                        })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        match result {
+                            Ok(dest) => {
+                                let created = dest.rsplit('/').next().unwrap_or(&dest);
+                                cx.emit(ContextPanelEvent::Toast(format!(
+                                    "Created {created}"
+                                ).into()));
+                                if let Some(cwd) = this.cwd.clone() {
+                                    this.load_dir(cwd, cx);
+                                }
+                            }
+                            Err(err) => {
+                                this.error = Some(format!("{err:#}"));
+                                cx.emit(ContextPanelEvent::Toast(format!(
+                                    "Compress failed: {err:#}"
+                                ).into()));
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            None => {}
+        }
     }
 
     fn start_prompt_caret_blink(&mut self, cx: &mut Context<Self>) {
@@ -6572,6 +6757,62 @@ impl ContextPanel {
                                 cx,
                                 |this, _, cx| this.begin_delete_selected(cx),
                             ))
+                            .child(self.transfer_menu_item(
+                                "file-ctx-zip",
+                                "Compress as Zip",
+                                true,
+                                cx,
+                                {
+                                    let path = path.clone();
+                                    move |this, _, cx| {
+                                        this.start_compress(path.clone(), CompressFormat::Zip, cx)
+                                    }
+                                },
+                            ))
+                            .child(self.transfer_menu_item(
+                                "file-ctx-tar",
+                                "Compress as Tar",
+                                true,
+                                cx,
+                                {
+                                    let path = path.clone();
+                                    move |this, _, cx| {
+                                        this.start_compress(path.clone(), CompressFormat::Tar, cx)
+                                    }
+                                },
+                            ))
+                            .child(self.transfer_menu_item(
+                                "file-ctx-targz",
+                                "Compress as Tar.gz",
+                                true,
+                                cx,
+                                {
+                                    let path = path.clone();
+                                    move |this, _, cx| {
+                                        this.start_compress(
+                                            path.clone(),
+                                            CompressFormat::TarGz,
+                                            cx,
+                                        )
+                                    }
+                                },
+                            ))
+                            .when(!is_dir, |d| {
+                                let path = path.clone();
+                                d.child(self.transfer_menu_item(
+                                    "file-ctx-gzip",
+                                    "Compress as Gzip",
+                                    true,
+                                    cx,
+                                    move |this, _, cx| {
+                                        this.start_compress(
+                                            path.clone(),
+                                            CompressFormat::Gzip,
+                                            cx,
+                                        )
+                                    },
+                                ))
+                            })
                             .when(is_local, |d| {
                                 d.child(self.transfer_menu_item(
                                     "file-ctx-reveal",

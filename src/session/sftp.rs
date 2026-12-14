@@ -215,6 +215,19 @@ pub enum SftpRequest {
         mode: crate::session::sudo_transfer::SudoMode,
         reply: Sender<Result<ResolvedPath, String>>,
     },
+    /// Compress a remote path in place (zip / tar / tar.gz / gzip). Runs on SSH Handle.
+    Compress {
+        path: String,
+        format: crate::session::compress::CompressFormat,
+        reply: Sender<Result<String>>,
+    },
+    /// Compress inside a container via `docker exec` over SSH.
+    DockerCompress {
+        container: String,
+        path: String,
+        format: crate::session::compress::CompressFormat,
+        reply: Sender<Result<String>>,
+    },
 }
 
 /// One file/folder upload or download.
@@ -337,6 +350,10 @@ fn is_host_probe(req: &SftpRequest) -> bool {
     matches!(req, SftpRequest::HostProbe { .. })
 }
 
+fn is_compress_request(req: &SftpRequest) -> bool {
+    matches!(req, SftpRequest::Compress { .. })
+}
+
 fn is_docker_exec_request(req: &SftpRequest) -> bool {
     matches!(
         req,
@@ -348,6 +365,7 @@ fn is_docker_exec_request(req: &SftpRequest) -> bool {
             | SftpRequest::DockerChmod { .. }
             | SftpRequest::DockerProbe { .. }
             | SftpRequest::DockerResolvePath { .. }
+            | SftpRequest::DockerCompress { .. }
     )
 }
 
@@ -680,6 +698,23 @@ pub async fn run_sftp_worker(
             });
             continue;
         }
+        if is_compress_request(&req) {
+            let SftpRequest::Compress {
+                path,
+                format,
+                reply,
+            } = req
+            else {
+                continue;
+            };
+            let session = Arc::clone(&session);
+            tokio::spawn(async move {
+                let result =
+                    crate::session::compress::compress_ssh(&session, &path, format).await;
+                let _ = reply.send(result);
+            });
+            continue;
+        }
         if is_docker_exec_request(&req) {
             let session = Arc::clone(&session);
             tokio::spawn(async move {
@@ -806,6 +841,11 @@ async fn dispatch_request(sftp: &SftpSession, req: SftpRequest) {
         SftpRequest::SudoResolvePath { reply, .. } => {
             let _ = reply.send(Err("sudo resolve must not run on SFTP lane".into()));
         }
+        SftpRequest::Compress { reply, .. } | SftpRequest::DockerCompress { reply, .. } => {
+            let _ = reply.send(Err(anyhow::anyhow!(
+                "compress must not run on SFTP lane"
+            )));
+        }
     }
 }
 
@@ -891,6 +931,17 @@ async fn dispatch_docker_exec(session: &client::Handle<ClientHandler>, req: Sftp
         } => {
             let _ = reply.send(
                 crate::session::docker_ssh::resolve_existing_path(session, &container, &path)
+                    .await,
+            );
+        }
+        SftpRequest::DockerCompress {
+            container,
+            path,
+            format,
+            reply,
+        } => {
+            let _ = reply.send(
+                crate::session::compress::compress_docker_ssh(session, &container, &path, format)
                     .await,
             );
         }
@@ -1117,6 +1168,9 @@ fn reply_open_err(req: &SftpRequest, err: anyhow::Error) {
         | SftpRequest::DockerRemove { reply, .. }
         | SftpRequest::DockerRename { reply, .. }
         | SftpRequest::DockerChmod { reply, .. } => {
+            let _ = reply.send(Err(anyhow::anyhow!(msg)));
+        }
+        SftpRequest::Compress { reply, .. } | SftpRequest::DockerCompress { reply, .. } => {
             let _ = reply.send(Err(anyhow::anyhow!(msg)));
         }
         SftpRequest::HostProbe { reply } | SftpRequest::DockerProbe { reply, .. } => {
